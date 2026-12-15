@@ -1,0 +1,22 @@
+#!/bin/bash
+# srk-joblog --last-failed | --last <политика> | <ID> — строка каталога и лог задания
+. "${SRK:-/srk}/bin/srk-lib.sh"
+case "${1:-}" in
+  --last-failed) LINE=$(grep ';FAIL;' "$CAT" | tail -n 1) ;;
+  --last)        LINE=$(awk -F';' -v p="${2:?политика}" '$2==p && $3=="disk"' "$CAT" | tail -n 1) ;;
+  "")            echo "usage: srk-joblog --last-failed | --last <политика> | <ID>"; exit 2 ;;
+  *)             LINE=$(grep "^$1;" "$CAT" | tail -n 1) ;;
+esac
+[ -n "$LINE" ] || { echo "Подходящих заданий в каталоге нет"; exit 0; }
+
+IFS=';' read -r ID P POOL CL ST EN STATUS BYTES FILE MSG <<<"$LINE"
+echo "Каталог: $ID | $P | $POOL | $STATUS | завершено $EN | $MSG"
+if [ "$STATUS" = FAIL ]; then
+  # было ли после этого сбоя успешное задание той же политики? — тогда сбой исторический
+  LATER=$(awk -F';' -v p="$P" -v pool="$POOL" -v id="$ID" '$2==p && $3==pool && $1>id && $7=="OK"' "$CAT" | tail -n 1)
+  if [ -n "$LATER" ]; then echo "После этого сбоя было успешное задание: ${LATER%%;*} — сбой исторический, не текущий"
+  else echo "После этого сбоя успешных заданий по $P ($POOL) не было — сбой ТЕКУЩИЙ"; fi
+fi
+echo "--- $SRK/logs/jobs/$ID.log (последние 25 строк) ---"
+tail -n 25 "$SRK/logs/jobs/$ID.log" 2>/dev/null
+goto JOBS "ssh -t rocky2 less /srk/logs/jobs/$ID.log"

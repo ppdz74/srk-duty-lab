@@ -1,0 +1,21 @@
+#!/bin/bash
+# srk-copy-tape — копировать свежие копии с диска на ленту (D2D2T) для политик с TAPE_COPY=yes
+. "${SRK:-/srk}/bin/srk-lib.sh"
+RC=0
+for P in $(policy_names); do
+  load_policy "$P"
+  [ "$TAPE_COPY" = yes ] || continue
+  # последняя успешная дисковая копия политики
+  F=$(awk -F';' -v p="$P" '$2==p && $3=="disk" && $7=="OK" {f=$9} END {print f}' "$CAT")
+  [ -n "$F" ] || continue
+  # уже на ленте? — пропускаем
+  awk -F';' -v f="$F" '$3=="tape" && $7=="OK" && $9==f {found=1} END {exit !found}' "$CAT" && continue
+
+  ID=$(next_id); LOG=$SRK/logs/jobs/$ID.log; START=$(now)
+  if OUT=$("$SRK/bin/srk-tape" write "$POOL_DISK/$P/$F" 2>&1); then ST=OK; else ST=FAIL; RC=1; fi
+  OUT=$(echo "$OUT" | tr '\n' ' ')
+  echo "$START TAPE-COPY $ID policy=$P file=$F status=$ST: $OUT" >> "$LOG"
+  catalog_add "$ID;$P;tape;rocky2;$START;$(now);$ST;0;$F;${OUT//;/,}"
+  echo "$ID $P tape $ST: $OUT"
+done
+exit $RC

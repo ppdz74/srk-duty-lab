@@ -1,0 +1,67 @@
+#!/bin/bash
+# srk-tape status | write <файл> | clean — эмуляция ленточной библиотеки: 1 привод, 6 слотов, чистящий картридж
+. "${SRK:-/srk}/bin/srk-lib.sh"
+T=$TAPE_DIR
+DRV=$T/drive0                       # содержимое: "<состояние> <записей с последней чистки>"
+read -r DSTATE DWRITES < "$DRV"
+
+case "${1:-status}" in
+status)
+  echo "Привод drive0: $DSTATE (записей с последней чистки: $DWRITES из $CLEAN_EVERY)"
+  CLN=$(cat "$T/cleaning")
+  echo "Чистящий картридж CLN001: осталось чисток $CLN"
+  printf '%-7s %-9s %-8s %s\n' SLOT LABEL STATE USED_MB/CAP
+  FREE=0
+  for s in "$T"/slots/slot*; do
+    st=$(cat "$s/state"); u=$(cat "$s/used")
+    printf '%-7s %-9s %-8s %s/%s\n' "$(basename "$s")" "$(cat "$s/label")" "$st" "$u" "$TAPE_CAP_MB"
+    if [ "$st" = scratch ] || { [ "$st" = append ] && [ "$u" -lt $((TAPE_CAP_MB - 10)) ]; }; then FREE=$((FREE + 1)); fi
+  done
+  echo "Картриджей с местом (scratch/append): $FREE"
+  if [ "$DSTATE" != READY ]; then
+    echo "CRIT [TAPE] привод drive0 в состоянии $DSTATE — запись на ленту невозможна"; bump CRIT
+    goto TAPE "ssh -t rocky2 '/srk/bin/srk-tape status; less /srk/runbooks/tape-drive.md'"
+  fi
+  if [ "$CLN" -le 0 ]; then
+    echo "WARN [TAPE] чистящий картридж CLN001 израсходован"; bump WARN
+    goto TAPE "ssh -t rocky2 less /srk/runbooks/tape-drive.md"
+  fi
+  if [ "$FREE" -eq 0 ]; then
+    echo "CRIT [TAPE] нет картриджей с местом (scratch) — копирование на ленту остановится"; bump CRIT
+    goto TAPE "ssh -t rocky2 '/srk/bin/srk-tape status; less /srk/runbooks/tape-no-scratch.md'"
+  elif [ "$FREE" -eq 1 ]; then
+    echo "WARN [TAPE] остался один картридж с местом"; bump WARN
+    goto TAPE "ssh -t rocky2 less /srk/runbooks/tape-no-scratch.md"
+  fi
+  echo "STATUS: $LEVEL"
+  ;;
+write)
+  F=${2:?usage: srk-tape write <файл>}
+  [ "$DSTATE" = READY ] || { echo "ОШИБКА: привод drive0 в состоянии $DSTATE — запись невозможна"; exit 3; }
+  [ -f "$F" ] || { echo "ОШИБКА: файл не найден: $F"; exit 2; }
+  MB=$(( ($(stat -c %s "$F") + 1048575) / 1048576 )); [ "$MB" -lt 1 ] && MB=1
+  SLOT=""
+  for s in "$T"/slots/slot*; do        # сначала дописываем начатый картридж
+    [ "$(cat "$s/state")" = append ] && [ $(( $(cat "$s/used") + MB )) -le "$TAPE_CAP_MB" ] && { SLOT=$s; break; }
+  done
+  if [ -z "$SLOT" ]; then              # иначе берём чистый (scratch)
+    for s in "$T"/slots/slot*; do [ "$(cat "$s/state")" = scratch ] && { SLOT=$s; echo append > "$s/state"; break; }; done
+  fi
+  [ -n "$SLOT" ] || { echo "ОШИБКА: нет картриджей с местом (scratch)"; exit 4; }
+  cp "$F" "$SLOT/" || { echo "ОШИБКА записи на $SLOT"; exit 5; }
+  U=$(( $(cat "$SLOT/used") + MB )); echo "$U" > "$SLOT/used"
+  [ "$U" -ge $((TAPE_CAP_MB - 10)) ] && echo full > "$SLOT/state"
+  DWRITES=$((DWRITES + 1))
+  [ "$DWRITES" -ge "$CLEAN_EVERY" ] && DSTATE=NEEDS_CLEANING
+  echo "$DSTATE $DWRITES" > "$DRV"
+  echo "Записано $(basename "$F") на $(cat "$SLOT/label") ($(basename "$SLOT"))"
+  ;;
+clean)
+  CLN=$(cat "$T/cleaning")
+  [ "$CLN" -gt 0 ] || { echo "ОШИБКА: чистящий картридж CLN001 израсходован — нужна замена (заявка на закупку/вендору)"; exit 5; }
+  echo $((CLN - 1)) > "$T/cleaning"
+  echo "READY 0" > "$DRV"
+  echo "Чистка выполнена, привод drive0 READY. Осталось чисток: $((CLN - 1))"
+  ;;
+*) echo "usage: srk-tape status | write <файл> | clean"; exit 2 ;;
+esac

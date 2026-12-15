@@ -1,0 +1,51 @@
+#!/bin/bash
+# srk-run <политика> — выполнить задание резервного копирования в дисковый пул
+. "${SRK:-/srk}/bin/srk-lib.sh"
+P=${1:?usage: srk-run <политика>}
+[ -f "$SRK/etc/policies/$P.conf" ] || { echo "Нет политики: $P"; exit 2; }
+load_policy "$P"
+
+ID=$(next_id)
+LOG=$SRK/logs/jobs/$ID.log
+START=$(now)
+FILE=$POOL_DISK/$P/${P}_$(date +%Y%m%d_%H%M%S)_$ID.tar.gz
+STATUS=FAIL; MSG=""; BYTES=0
+echo "$START START $ID policy=$P client=$CLIENT paths=$PATHS" >> "$LOG"
+
+if [ "${SRK_TEST:-}" != 1 ] && ! mountpoint -q "$POOL_DISK"; then
+  MSG="дисковый пул $POOL_DISK не смонтирован"
+else
+  mkdir -p "$POOL_DISK/$P" 2>>"$LOG"
+  # Архив собирается на клиенте (sudo tar) и по SSH льётся в файл пула
+  { remote "$CLIENT" "sudo -n tar czf - $PATHS" > "$FILE"; } 2>>"$LOG"
+  RC=$?
+  if [ "$RC" -le 1 ] && gzip -t "$FILE" 2>/dev/null; then
+    STATUS=OK; BYTES=$(stat -c %s "$FILE")
+    if [ "$RC" = 1 ]; then MSG="OK с предупреждением tar: файлы менялись во время чтения"
+    else MSG="архив проверен (gzip -t)"; fi
+  else
+    rm -f "$FILE" 2>/dev/null
+    TAIL=$(tail -n 6 "$LOG")
+    NET=$(grep -m1 -E "publickey|Connection refused|timed out|No route to host|Could not resolve" <<<"$TAIL")
+    if   grep -qi "No space left" <<<"$TAIL"; then MSG="нет места в дисковом пуле"
+    elif [ -n "$NET" ]; then MSG="клиент $CLIENT недоступен по SSH: $NET"
+    elif grep -qi "Permission denied" <<<"$TAIL"; then MSG="нет прав на запись в дисковый пул"
+    elif grep -qiE "Cannot stat|No such file" <<<"$TAIL"; then MSG="путь на клиенте не найден: $PATHS"
+    elif grep -qi "sudo" <<<"$TAIL"; then MSG="на клиенте нет прав sudo для tar"
+    elif [ "$RC" = 255 ]; then MSG="ошибка SSH к клиенту $CLIENT"
+    else MSG="tar завершился с кодом $RC"; fi
+  fi
+fi
+
+MSG=${MSG//;/,}
+END=$(now)
+echo "$END END $ID status=$STATUS msg=$MSG" >> "$LOG"
+catalog_add "$ID;$P;disk;$CLIENT;$START;$END;$STATUS;$BYTES;$(basename "$FILE");$MSG"
+echo "$ID $P $STATUS: $MSG"
+
+if [ "$STATUS" = OK ]; then
+  if [ "$PRUNE" = yes ]; then "$SRK/bin/srk-prune" "$P" >> "$LOG" 2>&1
+  else echo "$(now) очистка по сроку хранения отключена (PRUNE=$PRUNE)" >> "$LOG"; fi
+  exit 0
+fi
+exit 1

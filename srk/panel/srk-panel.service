@@ -1,0 +1,18 @@
+[Unit]
+Description=SRK duty panel + Telegram approval bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vagrant
+WorkingDirectory=/home/vagrant/srk-panel
+Environment=HTTPS_PROXY=http://192.168.56.1:10808
+Environment=HTTP_PROXY=http://192.168.56.1:10808
+Environment=NO_PROXY=localhost,127.0.0.1,192.168.56.0/24
+ExecStart=/bin/bash -c 'source /home/vagrant/.gigachat_env; exec /home/vagrant/agent/venv/bin/python /home/vagrant/srk-panel/srk_panel.py'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

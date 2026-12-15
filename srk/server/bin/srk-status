@@ -1,0 +1,70 @@
+#!/bin/bash
+# srk-status — сводка дежурного (утренний отчёт СРК): задания, планировщик, пул, лента, клиенты
+# Строки CRIT/WARN [ЗОНА] — текущие проблемы (их читает мониторинг и агенты), GOTO — куда пройти
+. "${SRK:-/srk}/bin/srk-lib.sh"
+NOW=$(date +%s)
+echo "===== СРК rocky2: сводка на $(now) ====="
+
+echo "== Задания (последнее дисковое задание по каждой политике)"
+echo "ПОЛИТИКА        СТАТУС ЗАВЕРШЕНО            МИН_НАЗАД СООБЩЕНИЕ"
+for P in $(policy_names); do
+  load_policy "$P"
+  L=$(awk -F';' -v p="$P" '$2==p && $3=="disk"' "$CAT" | tail -n 1)
+  if [ -z "$L" ]; then
+    printf '%-15s %s\n' "$P" "заданий ещё не было"
+    echo "CRIT [JOBS] $P: по политике не выполнено ни одного задания"; bump CRIT
+    goto JOBS "ssh -t rocky2 'crontab -l; cat /srk/etc/policies/$P.conf'"
+    continue
+  fi
+  IFS=';' read -r ID _ _ _ _ EN ST _ _ MSG <<<"$L"
+  AGE=$(( (NOW - $(date -d "$EN" +%s)) / 60 ))
+  printf '%-15s %-6s %-20s %-9s %s\n' "$P" "$ST" "$EN" "$AGE" "$MSG"
+  if [ "$ST" = FAIL ]; then
+    echo "CRIT [JOBS] $P: последнее задание завершилось с ошибкой — $MSG"; bump CRIT
+    goto JOBS "ssh -t rocky2 less /srk/logs/jobs/$ID.log"
+    goto JOBS "ssh -t rocky2 less /srk/runbooks/job-failed.md"
+  fi
+  if [ "$AGE" -gt $((INTERVAL_MIN * 2)) ]; then
+    echo "CRIT [SCHED] $P: задания не запускаются по расписанию (интервал $INTERVAL_MIN мин)"; bump CRIT
+    goto SCHED "ssh -t rocky2 'crontab -l; systemctl status crond --no-pager'"
+    goto SCHED "ssh -t rocky2 less /srk/runbooks/job-missed.md"
+  fi
+done
+
+echo "== Планировщик"
+N=$(crontab -l 2>/dev/null | grep -v '^[[:space:]]*#' | grep -c 'srk-run')
+CROND=$(systemctl is-active crond 2>/dev/null)
+echo "активных строк srk-run в crontab: $N; служба crond: ${CROND:-неизвестно}"
+if [ "$N" -eq 0 ]; then
+  echo "CRIT [SCHED] в crontab нет активных заданий srk-run"; bump CRIT
+  goto SCHED "ssh -t rocky2 crontab -l"
+fi
+if [ "${SRK_TEST:-}" != 1 ] && [ "$CROND" != active ]; then
+  echo "CRIT [SCHED] служба crond не запущена"; bump CRIT
+  goto SCHED "ssh -t rocky2 'systemctl status crond --no-pager; journalctl -u crond -n 20 --no-pager'"
+fi
+
+# вложенные проверки: показываем ключевые строки и поднимаем общий уровень
+sub() {
+  OUT=$("$SRK/bin/$1" "$2" 2>&1)
+  echo "$OUT" | grep -E "$3|^(CRIT|WARN|GOTO) "
+  S=$(echo "$OUT" | sed -n 's/^STATUS: //p' | tail -n 1); bump "${S:-CRIT}"
+}
+
+echo "== Дисковый пул"
+sub srk-pool status "^/dev|^Filesystem|^Файл"
+echo "== Лента"
+sub srk-tape status "^Привод|^Картриджей"
+T=$(awk -F';' '$3=="tape"' "$CAT" | tail -n 1)
+if [ -n "$T" ]; then
+  IFS=';' read -r TID TP _ _ _ TEN TST _ _ TMSG <<<"$T"
+  echo "последнее копирование на ленту: $TID $TP $TST ($TEN)"
+  if [ "$TST" = FAIL ]; then
+    echo "CRIT [TAPE] копирование на ленту завершается с ошибкой — $TMSG"; bump CRIT
+    goto TAPE "ssh -t rocky2 less /srk/logs/jobs/$TID.log"
+  fi
+fi
+echo "== Клиенты"
+sub srk-client check "^== |^SSH"
+
+echo "STATUS: $LEVEL"

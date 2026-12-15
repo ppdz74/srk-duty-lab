@@ -1,0 +1,23 @@
+#!/bin/bash
+# srk-ticket new "<заголовок>" (текст из stdin) | list | show <ID> — простая очередь заявок ITSM
+. "${SRK:-/srk}/bin/srk-lib.sh"
+D=$SRK/itsm/tickets
+case "${1:-list}" in
+new)
+  TITLE=${2:?usage: srk-ticket new "<заголовок>"}
+  N=$( ( flock 9; n=$(cat "$D/.next" 2>/dev/null || echo 1); echo $((n + 1)) > "$D/.next"; echo "$n" ) 9>"$D/.lock" )
+  ID=$(printf 'INC-%04d' "$N")
+  { echo "# $ID $TITLE"
+    echo "Создана: $(now) | Статус: Новая | Источник: агент дежурного, создание подтвердил человек"
+    echo
+    cat
+  } > "$D/$ID.md"
+  echo "$ID"
+  ;;
+list)
+  ls "$D"/INC-*.md >/dev/null 2>&1 || { echo "Заявок нет"; exit 0; }
+  for f in "$D"/INC-*.md; do head -n 2 "$f" | tr '\n' ' '; echo; done
+  ;;
+show) cat "$D/${2:?ID}.md" ;;
+*) echo "usage: srk-ticket new \"<заголовок>\" | list | show <ID>"; exit 2 ;;
+esac

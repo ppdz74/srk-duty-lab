@@ -1,0 +1,9 @@
+.vagrant/
+*.log
+*.box
+__pycache__/
+*.pyc
+state.json
+.env
+.*_env
+*.crt

@@ -1,0 +1,14 @@
+#!/bin/bash
+# srk-check — мониторинг (аналог триггеров Zabbix): раз в 5 минут из cron обновляет активные алерты
+# /srk/monitoring/active    — проблемы прямо сейчас
+# /srk/monitoring/alerts.log — история: ПРОБЛЕМА / РЕШЕНО
+. "${SRK:-/srk}/bin/srk-lib.sh"
+M=$SRK/monitoring
+NEW=$("$SRK/bin/srk-status" | grep -E '^(CRIT|WARN) ' | sort -u)
+OLD=$(sort -u "$M/active" 2>/dev/null)
+echo "$NEW" > "$M/active"
+TS=$(now)
+# comm сравнивает два отсортированных списка: -13 = только новые, -23 = только исчезнувшие
+comm -13 <(echo "$OLD") <(echo "$NEW") | grep . | sed "s/^/$TS ПРОБЛЕМА /" >> "$M/alerts.log"
+comm -23 <(echo "$OLD") <(echo "$NEW") | grep . | sed "s/^/$TS РЕШЕНО   /" >> "$M/alerts.log"
+exit 0

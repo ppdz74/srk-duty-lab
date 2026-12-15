@@ -1,0 +1,41 @@
+#!/bin/bash
+# srk-client check — доступность клиентов СРК: ping, порт 22, SSH по ключу + sudo, пути из политик
+. "${SRK:-/srk}/bin/srk-lib.sh"
+
+CLIENTS=$(for p in $(policy_names); do load_policy "$p"; echo "$CLIENT"; done | sort -u)
+for C in $CLIENTS; do
+  [ "$C" = local ] && continue
+  echo "== Клиент $C"
+  # команды «куда пройти» выполняются на rocky1; если клиент и есть rocky1 — локально
+  if [ "$C" = 192.168.56.11 ]; then PFX=""; else PFX="ssh -t vagrant@$C "; fi
+
+  if ping -c1 -W2 "$C" >/dev/null 2>&1; then echo "ping: OK"; else echo "ping: нет ответа"; fi
+
+  OUT=$(timeout 3 bash -c "</dev/tcp/$C/22" 2>&1); RC=$?
+  if [ "$RC" = 0 ]; then echo "порт 22: открыт"
+  elif [ "$RC" = 124 ]; then echo "порт 22: таймаут (сеть / хост выключен / пакеты отбрасываются)"
+  else echo "порт 22: ${OUT##*: }"; fi
+
+  OUT=$(ssh $SSH_OPTS "vagrant@$C" 'sudo -n true && echo ok' 2>&1)
+  if [ "$OUT" = ok ]; then
+    echo "SSH по ключу + sudo: OK"
+  else
+    echo "CRIT [CLIENT] СРК не может подключиться к клиенту $C: $(echo "$OUT" | tail -n 1)"; bump CRIT
+    goto CLIENT "${PFX}sudo firewall-cmd --list-all"
+    goto CLIENT "${PFX}sudo systemctl status sshd --no-pager"
+    goto CLIENT "ssh -t rocky2 less /srk/runbooks/client-unreachable.md"
+    continue
+  fi
+
+  for p in $(policy_names); do
+    load_policy "$p"; [ "$CLIENT" = "$C" ] || continue
+    if ssh $SSH_OPTS "vagrant@$C" "sudo -n ls -d $PATHS" >/dev/null 2>&1; then
+      echo "путь $PATHS (политика $p): есть"
+    else
+      echo "CRIT [CLIENT] на клиенте $C нет пути $PATHS (политика $p)"; bump CRIT
+      goto CLIENT "${PFX}sudo ls -ld $PATHS"
+      goto CLIENT "ssh -t rocky2 less /srk/etc/policies/$p.conf"
+    fi
+  done
+done
+echo "STATUS: $LEVEL"

@@ -1,0 +1,16 @@
+#!/bin/bash
+# srk-prune [политика] — удалить копии сверх срока хранения (RETENTION) в дисковом пуле
+. "${SRK:-/srk}/bin/srk-lib.sh"
+if [ "$PRUNE" != yes ]; then
+  echo "Очистка отключена в $SRK/etc/srk.conf (PRUNE=$PRUNE). Включать должен человек, выяснив, кто и зачем отключил."
+  exit 1
+fi
+for P in ${1:-$(policy_names)}; do
+  load_policy "$P"
+  # имя архива содержит дату и номер задания, поэтому sort -r = новые сверху;
+  # tail -n +N — всё, начиная с N-й строки, то есть лишние старые копии
+  ls -1 "$POOL_DISK/$P"/*.tar.gz 2>/dev/null | sort -r | tail -n +$((RETENTION + 1)) | while read -r f; do
+    rm -f "$f" && echo "$(now) PRUNE $P: удалена $(basename "$f") (храним $RETENTION)" | tee -a "$SRK/logs/prune.log"
+  done
+done
+echo "Очистка по сроку хранения завершена"

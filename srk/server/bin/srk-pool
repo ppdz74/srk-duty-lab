@@ -1,0 +1,46 @@
+#!/bin/bash
+# srk-pool status — состояние дискового пула: монтирование, заполнение, права, очистка, крупные файлы
+. "${SRK:-/srk}/bin/srk-lib.sh"
+
+echo "== Монтирование"
+if [ "${SRK_TEST:-}" = 1 ] || mountpoint -q "$POOL_DISK"; then
+  findmnt "$POOL_DISK" 2>/dev/null || echo "(тестовый режим)"
+else
+  echo "CRIT [POOL] дисковый пул $POOL_DISK не смонтирован"; bump CRIT
+  goto POOL "ssh -t rocky2 'findmnt $POOL_DISK; grep pool.img /etc/fstab; less /srk/runbooks/pool-not-mounted.md'"
+fi
+
+echo "== Заполнение"
+df -h "$POOL_DISK"
+USE=$(df --output=pcent "$POOL_DISK" | tail -n 1 | tr -dc '0-9')
+if [ "$USE" -ge 90 ]; then
+  echo "CRIT [POOL] дисковый пул заполнен на 90% и более"; bump CRIT
+  goto POOL "ssh -t rocky2 'df -h $POOL_DISK; du -ah $POOL_DISK | sort -h | tail -n 15'"
+  goto POOL "ssh -t rocky2 less /srk/runbooks/pool-full.md"
+elif [ "$USE" -ge 80 ]; then
+  echo "WARN [POOL] дисковый пул заполнен на 80% и более"; bump WARN
+  goto POOL "ssh -t rocky2 'du -ah $POOL_DISK | sort -h | tail -n 15'"
+fi
+
+echo "== Права (СРК работает от пользователя vagrant)"
+ls -ld "$POOL_DISK" "$POOL_DISK"/*/ 2>/dev/null
+for d in "$POOL_DISK" "$POOL_DISK"/*/; do
+  [ -d "$d" ] || continue
+  if ! [ -w "$d" ]; then
+    echo "CRIT [POOL] нет прав на запись в ${d%/}"; bump CRIT
+    goto POOL "ssh -t rocky2 'ls -ld ${d%/}; id; less /srk/runbooks/job-failed.md'"
+  fi
+done
+
+echo "== Очистка по сроку хранения: PRUNE=$PRUNE"
+if [ "$PRUNE" != yes ]; then
+  echo "WARN [POOL] очистка по сроку хранения отключена (PRUNE=$PRUNE) — пул будет только расти"; bump WARN
+  goto POOL "ssh -t rocky2 'cat /srk/etc/srk.conf; tail -n 5 /srk/logs/prune.log'"
+fi
+
+echo "== 5 самых крупных файлов в пуле"
+find "$POOL_DISK" -type f -printf '%s %p\n' 2>/dev/null | sort -n | tail -n 5 | awk '{printf "%8.1f MB  %s\n", $1/1048576, $2}'
+ODD=$(find "$POOL_DISK" -type f ! -name '*.tar.gz' 2>/dev/null | head -n 5)
+[ -n "$ODD" ] && { echo "Файлы, не похожие на архивы СРК:"; echo "$ODD"; }
+
+echo "STATUS: $LEVEL"
